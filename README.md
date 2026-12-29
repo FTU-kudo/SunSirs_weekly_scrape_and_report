@@ -1,15 +1,16 @@
 # 📊 SunSirs Commodity Price Tracker
 
-Automated weekly pipeline that scrapes commodity prices from [SunSirs](https://sunsirs.com/uk/) and delivers a formatted Excel report every Sunday at 20:30 (Vietnam time, UTC+7).
+Automated weekly pipeline that scrapes commodity prices from [SunSirs](https://sunsirs.com/uk/) and delivers a formatted Excel report every Sunday at 20:00 (Vietnam time, UTC+7).
 
 ---
 
 ## ✨ Features
 
-- **Incremental scraping** — only fetches new data since the last run (first run scrapes full history from 2024-01-01)
+- **Incremental scraping** — fetches new days since the last run and re-checks a 14-day lookback window (first run scrapes full history from 2018-01-01)
 - **Fault-tolerant** — automatic retry with exponential backoff on network errors; failed days are logged to `failed_days.txt` and retried next run
 - **Compact storage** — raw data stored as `.parquet` (~5× smaller than Excel)
-- **Auto-delivery** — formatted `.xlsx` report emailed to recipients every Sunday at 20:30
+- **Auto-delivery** — formatted `.xlsx` report emailed to recipients every Sunday at 20:00
+- **Data-quality gate** — the email is only sent after validation passes (correct current-day price column, phosphoric acids distinguished by SunSirs product ID, cutoff = latest verified source date). On failure nothing is sent and the raw data is preserved for investigation. See [`docs/DATA_QUALITY_AUDIT.md`](docs/DATA_QUALITY_AUDIT.md).
 - **Fully automated** — runs on GitHub Actions, no local machine required
 
 ---
@@ -19,7 +20,8 @@ Automated weekly pipeline that scrapes commodity prices from [SunSirs](https://s
 ```
 ├── .github/
 │   └── workflows/
-│       └── sunsirs_weekly.yml      # GitHub Actions: scrape + email
+│       ├── sunsirs_weekly.yml      # GitHub Actions: scrape + email (Sun 13:00 UTC)
+│       └── tests.yml               # GitHub Actions: pytest
 │
 ├── config/
 │   ├── __init__.py
@@ -29,9 +31,21 @@ Automated weekly pipeline that scrapes commodity prices from [SunSirs](https://s
 │   ├── commodities/
 │   │   ├── __init__.py
 │   │   └── sunsirs_scraper.py      # Core scraper (incremental, batch mode)
+│   ├── common/                     # Shared data-quality layer
+│   │   ├── products.py             # Product registry (verified SunSirs IDs)
+│   │   ├── prices.py               # Strict price parsing / column ID
+│   │   ├── dates.py                # Asia/Ho_Chi_Minh + source-date parsing
+│   │   ├── report_data.py          # Report builder (no averaging) + gate
+│   │   └── migration.py            # Legacy parquet migration (pure logic)
 │   └── reports/
 │       ├── __init__.py
 │       └── send_report.py          # Build XLSX + send via Gmail
+│
+├── scripts/
+│   └── migrate_legacy_parquet.py   # One-time legacy → corrected schema
+├── tests/                          # Offline pytest suite (mocked HTTP/SMTP)
+├── docs/
+│   └── DATA_QUALITY_AUDIT.md       # Root causes, fixes, migration notes
 │
 ├── data/                           # Auto-created by workflow
 │   ├── raw/commodities/sunsirs/
@@ -52,23 +66,35 @@ Automated weekly pipeline that scrapes commodity prices from [SunSirs](https://s
 |---|---|
 | Urea | CNY/ton |
 | Phosphorus yellow | CNY/ton |
-| Phosphoric acid | CNY/ton |
+| Wet Process Phosphoric Acid | CNY/ton |
+| Phosphoric Acid | CNY/ton |
 | Hydrochloric acid | CNY/ton |
 | Sulfuric acid | CNY/ton |
+| White granulated sugar | CNY/ton |
+
+> **Wet Process Phosphoric Acid** (SunSirs `prodetail-1367`, 磷酸湿法) and
+> **Phosphoric Acid** (`prodetail-709`) are two different products that
+> SunSirs displays under the same English name. They are identified by
+> product ID and reported in separate columns — never averaged together.
+> Legacy rows (2018–2026) were scraped before the ID was captured, so those
+> phosphoric-acid rows are marked unresolved and excluded from the report
+> rather than guessed; verified history accumulates via the 14-day lookback
+> re-scrape on each run. See the audit doc.
 
 ---
 
 ## ⚙️ How It Works
 
 ```
-Every Sunday 20:00 (UTC+7)
+Every Sunday 20:00 (UTC+7)  [cron 13:00 UTC]
         │
         ▼
 ┌─────────────────────────────┐
 │  Job 1: scrape-sunsirs      │
 │  • Checkout repo            │
 │  • Read existing parquet    │
-│  • Scrape only new days     │  ← ~30 seconds after first run
+│  • Scrape new days + 14-day │  ← lookback recheck, ID-based dedup
+│    lookback recheck         │
 │  • Commit data back to repo │
 └─────────────────────────────┘
         │
@@ -76,8 +102,9 @@ Every Sunday 20:00 (UTC+7)
 ┌─────────────────────────────┐
 │  Job 2: send-email          │
 │  • Download parquet         │
+│  • Data-quality gate        │  ← fails loud, sends nothing
 │  • Build formatted XLSX     │
-│  • Send via Gmail SMTP      │  ← recipients receive at ~20:30
+│  • Send via Gmail SMTP      │
 └─────────────────────────────┘
 ```
 
@@ -127,10 +154,37 @@ pyarrow
 
 ## 📅 Schedule
 
-| Time (UTC+7) | Job |
-|---|---|
-| Sunday 20:00 | Scrape new data + commit to repo |
-| Sunday ~20:30 | Send Excel report via email |
+The schedule lives **in this repo's workflow** (`.github/workflows/sunsirs_weekly.yml`):
+
+| Time (UTC+7) | Time (UTC) | Job |
+|---|---|---|
+| Sunday 20:00 | Sunday 13:00 (`0 13 * * 0`) | Scrape new data + commit to repo, then validate + send Excel report |
+
+GitHub Actions cron is always UTC; `13:00 UTC = 20:00 Asia/Ho_Chi_Minh`.
+Manual runs remain available via **Actions → Run workflow** (`workflow_dispatch`),
+and a concurrency group prevents a manual run and the cron from double-sending.
+
+> ⚠ There is no other scheduler defined in this repository. **If you also run
+> an external scheduler** (e.g. cron-job.org, a local task) that dispatches
+> this workflow, disable one of the two mechanisms to avoid duplicate emails.
+
+All business dates in the pipeline use the explicit `Asia/Ho_Chi_Minh`
+timezone. The email subject, attachment filename and Excel Info sheet use the
+**report cutoff** — the latest verified SunSirs source date actually present
+in the data — not the run date, so the report never claims data it does not
+contain.
+
+## 🧪 Tests
+
+```bash
+pip install -r requirements.txt -r requirements-dev.txt
+python -m pytest tests -q
+```
+
+The suite runs fully offline (saved SunSirs HTML fixtures + mocked SMTP) and
+covers phosphoric-acid identification, current-day price selection, strict
+price parsing, Vietnam-timezone/date handling, incremental dedup, the Excel
+output and the "no email when validation fails" gate.
 
 ---
 

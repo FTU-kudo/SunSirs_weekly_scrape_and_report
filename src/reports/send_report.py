@@ -1,29 +1,47 @@
 """
-Gửi báo cáo giá hàng hoá SunSirs qua Gmail mỗi Chủ Nhật 20:30.
+Gửi báo cáo giá hàng hoá SunSirs qua Gmail mỗi Chủ Nhật 20:00 (VN).
 
-Chạy tự động qua GitHub Actions (send_report.yml).
+Chạy tự động qua GitHub Actions (sunsirs_weekly.yml: cron 13:00 UTC Chủ Nhật
+= 20:00 Asia/Ho_Chi_Minh, hoặc chạy tay bằng workflow_dispatch).
 Yêu cầu 3 GitHub Secrets:
     GMAIL_USER          → địa chỉ Gmail gửi đi
     GMAIL_APP_PASSWORD  → App Password (16 ký tự, không phải mật khẩu Gmail)
     RECIPIENT_EMAILS    → danh sách người nhận, cách nhau bởi dấu phẩy
                           VD: "a@gmail.com,b@gmail.com.vn,c@gmail.com.vn"
+
+Data-quality gate: báo cáo chỉ được gửi khi dữ liệu vượt qua kiểm tra tại
+src/common/report_data.py (đúng cột Current day price, hai loại axit
+photphoric được phân biệt bằng SunSirs product ID, cutoff = ngày dữ liệu
+nguồn mới nhất đã xác minh). Gate thất bại → dừng, KHÔNG gửi email.
 """
 
 import os
+import sys
 import smtplib
 import logging
-import pandas as pd
 from io import BytesIO
 from pathlib import Path
-from datetime import date
 from email import encoders
 from email.mime.base import MIMEBase
 from email.mime.text import MIMEText
 from email.mime.multipart import MIMEMultipart
 
+# Cho phép chạy trực tiếp: python -u src/reports/send_report.py
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
+
+import pandas as pd
+
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment, Border, Side
 from openpyxl.utils import get_column_letter
+
+from src.common.dates import now_vn
+from src.common.prices import clean_price_series
+from src.common.products import PRODUCTS, REPORT_DISPLAY_NAMES
+from src.common.report_data import (
+    build_validated_report_frame,
+    detect_name_col,
+)
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Logging
@@ -41,85 +59,39 @@ log = logging.getLogger(__name__)
 BASE_DIR    = Path(__file__).resolve().parent.parent.parent
 RAW_PARQUET = BASE_DIR / "data" / "raw" / "commodities" / "sunsirs" / "sunsirs_raw.parquet"
 
-# ──────────────────────────────────────────────────────────────────────────────
-# Hàng hoá cần xuất — giữ đồng bộ với sunsirs_scraper.py
-# ──────────────────────────────────────────────────────────────────────────────
-COMMODITIES_WANTED = {
-    "Urea"                          : "Urea",
-    "Phosphorus yellow"             : "Phosphorus yellow",
-    "Phosphoric acid"               : "Phosphoric acid",
-    "Hydrochloric acid"             : "Hydrochloric acid",
-    "Sulfuric acid"                 : "Sulfuric acid",
-    "White granulated sugar"        : "White granulated sugar",
-}
-
-# ──────────────────────────────────────────────────────────────────────────────
-# Helpers
-# ──────────────────────────────────────────────────────────────────────────────
-def detect_name_col(df: pd.DataFrame) -> str | None:
-    for kw in ["tên hàng", "hàng hóa", "commodity", "name"]:
-        for col in df.columns:
-            if kw.lower() in col.lower():
-                return col
-    return None
+# Hàng hoá xuất báo cáo — đồng bộ với src/common/products.py (registry).
+# Hai axit photphoric là hai sản phẩm khác nhau, xác định bằng SunSirs
+# prodetail ID (709 = Phosphoric Acid, 1367 = Wet Process Phosphoric Acid),
+# không bao giờ gộp/trung bình chung.
+COMMODITIES_WANTED = {p.internal_id: p.display_name for p in PRODUCTS}
+# Tên hiển thị theo thứ tự cột báo cáo:
+REPORT_LABELS = REPORT_DISPLAY_NAMES
 
 
 def clean_price(series: pd.Series) -> pd.Series:
-    return (
-        series
-        .str.replace(r"[^\d.\-]", "", regex=True)
-        .replace("", pd.NA)
-        .pipe(pd.to_numeric, errors="coerce")
-    )
+    return clean_price_series(series)
+
+
+# detect_name_col re-exported from report_data for backward compatibility.
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Đọc parquet → pivot → build XLSX trong bộ nhớ (không lưu file)
+# Đọc parquet → pivot (không averaging) → validate → build XLSX trong bộ nhớ
 # ──────────────────────────────────────────────────────────────────────────────
-def build_xlsx_bytes() -> bytes:
-    raw = pd.read_parquet(RAW_PARQUET)
-    raw.columns = raw.columns.str.strip()
+def build_report(raw_path: Path | None = None):
+    """
+    Trả về (xlsx_bytes, pivoted_frame, meta, warnings).
 
-    name_col  = detect_name_col(raw)
-    price_col = next(
-        (c for c in raw.columns
-         if any(k in c.lower() for k in ["current day price", "price"])),
-        None,
-    )
+    Ném DataQualityError nếu gate thất bại — caller không được gửi email
+    trong trường hợp này. Subject/filename phải dùng meta.cutoff (ngày dữ
+    liệu nguồn mới nhất đã xác minh), không dùng "hôm nay".
+    """
+    raw = pd.read_parquet(raw_path or RAW_PARQUET)
+    pivoted, meta, warnings = build_validated_report_frame(raw)
 
-    if not name_col or not price_col:
-        raise ValueError(f"Không tìm thấy cột tên/giá. Các cột: {list(raw.columns)}")
-
-    # Fuzzy match hàng hoá
-    available = raw[name_col].dropna().unique()
-    matched   = {}
-    for search, label in COMMODITIES_WANTED.items():
-        for n in available:
-            if search.lower() in n.lower():
-                matched[n] = label
-
-    if not matched:
-        raise ValueError("Không khớp được hàng hoá nào.")
-
-    # Filter → clean → pivot
-    filtered = raw[raw[name_col].isin(matched)].copy()
-    filtered["_price"] = clean_price(filtered[price_col])
-    filtered["date"]   = pd.to_datetime(filtered["date"], errors="coerce")
-    filtered["_label"] = filtered[name_col].map(matched)
-    filtered = filtered.dropna(subset=["date", "_price"])
-
-    pivoted = (
-        filtered
-        .pivot_table(index="date", columns="_label",
-                     values="_price", aggfunc="mean")
-        .sort_index()
-        .reset_index()
-    )
-    pivoted.columns.name = None
-    ordered  = ["date"] + [v for v in COMMODITIES_WANTED.values() if v in pivoted.columns]
-    pivoted  = pivoted[ordered]
-    n_rows   = len(pivoted)
-    n_commod = len(pivoted.columns) - 1
+    n_rows = len(pivoted)
+    headers = ["Date"] + REPORT_LABELS
+    cutoff_date = pd.Timestamp(meta.cutoff).date()
 
     # ── Build XLSX ──────────────────────────────────────────────────────────
     wb = Workbook()
@@ -134,8 +106,6 @@ def build_xlsx_bytes() -> bytes:
     THIN     = Side(style="thin", color="BDD7EE")
     BDR      = Border(left=THIN, right=THIN, top=THIN, bottom=THIN)
 
-    # Header
-    headers = ["Date"] + [v for v in COMMODITIES_WANTED.values() if v in pivoted.columns]
     for col_idx, header in enumerate(headers, 1):
         c = ws.cell(row=1, column=col_idx, value=header)
         c.fill      = HDR_FILL
@@ -143,7 +113,6 @@ def build_xlsx_bytes() -> bytes:
         c.border    = BDR
         c.alignment = Alignment(horizontal="center", vertical="center")
 
-    # Data rows
     for row_idx, row_data in enumerate(pivoted.itertuples(index=False), 2):
         fill = ALT_FILL if row_idx % 2 == 0 else PatternFill()
         for col_idx, value in enumerate(row_data, 1):
@@ -151,36 +120,35 @@ def build_xlsx_bytes() -> bytes:
             c.border = BDR
             c.fill   = fill
             if col_idx == 1:
-                # Cột Date
                 c.value         = value.strftime("%Y-%m-%d") if hasattr(value, "strftime") else str(value)
                 c.font          = DTE_FONT
                 c.alignment     = Alignment(horizontal="center")
             else:
-                # Cột giá
                 c.value         = round(float(value), 2) if pd.notna(value) else None
                 c.font          = DAT_FONT
                 c.alignment     = Alignment(horizontal="right")
                 c.number_format = "#,##0.00"
 
-    # Info sheet
     ws_info = wb.create_sheet("Info")
-    today   = date.today()
-    meta    = [
-        ("Source",              "sunsirs.com"),
-        ("Last updated",        str(today)),
-        ("Commodities",         ", ".join(COMMODITIES_WANTED.values())),
+    generated_vn = now_vn()
+    meta_rows = [
+        ("Source", "sunsirs.com"),
+        ("Report cutoff (latest verified source date)", cutoff_date.isoformat()),
+        ("Generated (Asia/Ho_Chi_Minh)", generated_vn.strftime("%Y-%m-%d %H:%M:%S %Z")),
+        ("Price basis", "Current day price (verified column, by product ID)"),
+        ("Commodities", ", ".join(REPORT_LABELS)),
         ("Rows (trading days)", str(n_rows)),
-        ("Generated by",        "FTU-Kudo – GitHub Actions"),
+        ("Unresolved legacy records excluded", str(meta.unresolved_rows)),
+        ("Generated by", "FTU-Kudo – GitHub Actions"),
     ]
-    for r, (k, v) in enumerate(meta, 1):
+    for r, (k, v) in enumerate(meta_rows, 1):
         ws_info.cell(r, 1, k).font = Font(name="Arial", bold=True, size=10)
         ws_info.cell(r, 2, v).font = Font(name="Arial", size=10)
-    ws_info.column_dimensions["A"].width = 24
-    ws_info.column_dimensions["B"].width = 50
+    ws_info.column_dimensions["A"].width = 42
+    ws_info.column_dimensions["B"].width = 60
 
-    # Column widths & freeze
     ws.column_dimensions["A"].width = 14
-    for col_idx in range(2, n_commod + 2):
+    for col_idx in range(2, len(headers) + 1):
         ltr = get_column_letter(col_idx)
         ws.column_dimensions[ltr].width = max(
             len(str(ws.cell(row=1, column=col_idx).value or "")) + 4, 18
@@ -188,51 +156,63 @@ def build_xlsx_bytes() -> bytes:
     ws.freeze_panes   = "B2"
     ws.row_dimensions[1].height = 24
 
-    # Lưu vào bộ nhớ (không ra file)
     buffer = BytesIO()
     wb.save(buffer)
     buffer.seek(0)
-    log.info("✅ XLSX built: %d ngày × %d hàng hoá", n_rows, n_commod)
-    return buffer.read()
+    log.info("✅ XLSX built: %d ngày × %d hàng hoá (cutoff=%s)",
+             n_rows, len(REPORT_LABELS), cutoff_date)
+    return buffer.read(), pivoted, meta, warnings
+
+
+def build_xlsx_bytes(raw_path: Path | None = None) -> bytes:
+    """Backward-compatible wrapper: chỉ trả bytes (vẫn chạy full gate)."""
+    xlsx_bytes, _frame, _meta, _warnings = build_report(raw_path)
+    return xlsx_bytes
 
 
 # ──────────────────────────────────────────────────────────────────────────────
 # Gửi email
 # ──────────────────────────────────────────────────────────────────────────────
-def send_email():
-    # Đọc secrets từ biến môi trường (GitHub Actions inject tự động)
+def send_email(smtp_factory=None):
+    """
+    Build + validate TRƯỚC mọi kết nối SMTP. Nếu gate thất bại:
+    DataQualityError được raise và không email nào được gửi.
+    `smtp_factory` chỉ phục vụ test (mock SMTP).
+    """
+    log.info("⏳ Đang build + validate báo cáo (data-quality gate)…")
+    xlsx_bytes, _frame, meta, _warnings = build_report()  # raise nếu gate fail
+    cutoff_date = pd.Timestamp(meta.cutoff).date()
+    generated_vn = now_vn()
+
     gmail_user     = os.environ["GMAIL_USER"]
     gmail_password = os.environ["GMAIL_APP_PASSWORD"]
-    recipients     = [r.strip() for r in os.environ["RECIPIENT_EMAILS"].split(",")]
+    recipients     = [r.strip() for r in os.environ["RECIPIENT_EMAILS"].split(",") if r.strip()]
 
-    today    = date.today()
-    filename = f"SunSirs_Commodity_Prices_{today.strftime('%Y-%m-%d')}.xlsx"
+    filename = f"SunSirs_Commodity_Prices_{cutoff_date.strftime('%Y-%m-%d')}.xlsx"
 
-    log.info("⏳ Đang build file XLSX…")
-    xlsx_bytes = build_xlsx_bytes()
-
-    # ── Soạn email ────────────────────────────────────────────────────────────
     msg              = MIMEMultipart()
     msg["From"]      = gmail_user
     msg["To"]        = gmail_user          # ← hiện tên người gửi, không lộ ai khác
-    msg["Subject"]   = f"[YSVN] Báo cáo giá hàng hoá SunSirs – {today.strftime('%d/%m/%Y')}"
+    msg["Subject"]   = (
+        f"[YSVN] Báo cáo giá hàng hoá SunSirs – dữ liệu đến {cutoff_date.strftime('%d/%m/%Y')}"
+    )
     # Lưu ý: recipients thật sự nằm trong BCC khi gửi (smtp.sendmail bên dưới)
-    # Không thêm msg["Bcc"] vì header Bcc nếu set sẽ vẫn lộ trong email — để trống là đúng
 
+    commodity_lines = "\n".join(
+        f"  • {p.display_name} ({p.vietnamese_name})" for p in PRODUCTS
+    )
     body = f"""Kính gửi Quý khách hàng,
 
-Đính kèm là báo cáo cập nhật giá hàng hoá từ SunSirs tính đến ngày {today.strftime('%d/%m/%Y')}.
+Đính kèm là báo cáo cập nhật giá hàng hoá từ SunSirs với dữ liệu đến ngày {cutoff_date.strftime('%d/%m/%Y')} (ngày công bố nguồn mới nhất đã xác minh).
 
 Danh sách hàng hoá:
-  • Urea (Urê)
-  • Phosphorus yellow (Phốt pho vàng)
-  • Phosphoric acid (Axit photphoric)
-  • Hydrochloric acid (Axit clohidric)
-  • Sulfuric acid (Axit sunfuric)
-  • White granulated sugar (Đường sucrose tinh luyện)
+{commodity_lines}
+
+Lưu ý: "Wet Process Phosphoric Acid" (axit photphoric ướt) và "Phosphoric Acid" là hai sản phẩm khác nhau, được báo cáo ở hai cột riêng biệt.
 
 Nguồn dữ liệu : sunsirs.com
-Tần suất cập nhật: Hàng tuần (Chủ Nhật 20:30)
+Báo cáo được tạo lúc: {generated_vn.strftime('%d/%m/%Y %H:%M')} (giờ Việt Nam)
+Tần suất cập nhật: Hàng tuần (Chủ Nhật 20:00)
 
 Trân trọng,
 FTU-Kudo.
@@ -241,7 +221,6 @@ FTU-Kudo.
 
     msg.attach(MIMEText(body, "plain", "utf-8"))
 
-    # ── Đính kèm file XLSX ───────────────────────────────────────────────────
     attachment = MIMEBase(
         "application",
         "vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -253,14 +232,15 @@ FTU-Kudo.
     )
     msg.attach(attachment)
 
-    # ── Gửi qua Gmail SMTP SSL ───────────────────────────────────────────────
-    log.info("⏳ Đang gửi email tới người nhận…", len(recipients))
-    with smtplib.SMTP_SSL("smtp.gmail.com", 465) as smtp:
+    log.info("⏳ Đang gửi email tới %d người nhận…", len(recipients))
+    factory = smtp_factory or smtplib.SMTP_SSL
+    with factory("smtp.gmail.com", 465) as smtp:
         smtp.login(gmail_user, gmail_password)
         smtp.sendmail(gmail_user, recipients, msg.as_string())
 
     log.info("✅ Email đã gửi thành công!")
     log.info("   File đính kèm  : %s", filename)
+    log.info("   Cutoff dữ liệu : %s", cutoff_date)
 
 
 # ──────────────────────────────────────────────────────────────────────────────

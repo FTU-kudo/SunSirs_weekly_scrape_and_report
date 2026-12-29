@@ -1,7 +1,21 @@
 name: 📊 SunSirs Weekly Scrape & Report
 
+# Lịch chạy: Chủ Nhật 20:00 giờ Việt Nam = 13:00 UTC (GitHub cron dùng UTC).
+#   cron "0 13 * * 0" = phút 0, giờ 13 UTC, thứ 7 trong tuần (0 = Sunday).
+# ⚠ Nếu bên ngoài repo đã có scheduler khác kích hoạt workflow này, hãy tắt
+#   một trong hai để tránh gửi email trùng lặp (xem README → Schedule).
 on:
+  schedule:
+    - cron: "0 13 * * 0"
   workflow_dispatch:
+
+# Chạy tay đồng thời với cron không được gửi trùng: chỉ một run tại một thời điểm.
+concurrency:
+  group: sunsirs-weekly
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Ho_Chi_Minh
 
 jobs:
   # ─────────────────────────────────────────
@@ -33,7 +47,7 @@ jobs:
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add data/
-          git diff --staged --quiet || git commit -m "🤖 Auto update SunSirs $(date +%Y-%m-%d)"
+          git diff --staged --quiet || git commit -m "🤖 Auto update SunSirs $(TZ=Asia/Ho_Chi_Minh date +%Y-%m-%d)"
           git pull --rebase origin main
           git push
 
@@ -45,8 +59,10 @@ jobs:
           retention-days: 1
 
   # ─────────────────────────────────────────
-  # JOB 2: Gửi email báo cáo XLSX
-  # (chạy ngay sau khi Job 1 hoàn thành)
+  # JOB 2: Validate (data-quality gate) + gửi email báo cáo XLSX
+  # Chạy ngay sau Job 1; gate nằm trong send_report.py — nếu dữ liệu không
+  # đạt kiểm tra (sai cột giá, thiếu/ph lẫn hai loại axit photphoric, cutoff
+  # tương lai...) job fail và KHÔNG có email nào được gửi.
   # ─────────────────────────────────────────
   send-email:
     needs: scrape-sunsirs    # ← chờ Job 1 xong mới chạy
@@ -62,7 +78,7 @@ jobs:
           python-version: '3.11'
 
       - name: Install dependencies
-        run: pip install pandas pyarrow openpyxl
+        run: pip install -r requirements.txt
 
       - name: Download parquet từ Job 1
         uses: actions/download-artifact@v4
@@ -70,7 +86,7 @@ jobs:
           name: sunsirs-raw
           path: data/raw/commodities/sunsirs/
 
-      - name: Gửi email báo cáo XLSX
+      - name: Gửi email báo cáo XLSX (sau data-quality gate)
         run: python -u src/reports/send_report.py
         env:
           PYTHONUNBUFFERED:   "1"
