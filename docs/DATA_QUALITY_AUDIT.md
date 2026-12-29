@@ -229,3 +229,41 @@ complete trading-URL sequence (corroborated by chaining; flagged per row);
 (2) legacy phosphoric history is unpublished until lookback scrapes accumulate
 verified rows — by design, not by omission; (3) SunSirs header/format changes
 now fail loudly (price-column/date errors) instead of producing wrong reports.
+
+## Incident 2026-12-29 — one-row ID shift in the new scraper
+
+The first manual run of the rewritten scraper (2026-12-29, cutoff 2026-12-29)
+emailed a corrupt report: from assessment 2026-12-14 onward every product
+showed a neighbouring commodity's price (Wet Phosphoric = 8,900.00 = Cryolite,
+Sugar = 434,700.00 = Raw silk, Urea = 600.00 = Caustic soda, Plain Phosphoric
+= Wet's price). Assessments ≤ 2026-12-11 were correct because the 14-day
+lookback window (URL 2026-12-11 → assessment 2026-12-14) had not re-scraped
+them.
+
+Root cause: `parse_prices` read the table twice — once for cell texts, once
+for prodetail links — and `zip`ped them by position. The two passes detected
+the header differently (first pass: rows with `<th>`; the live SunSirs header
+row uses `<td>`), so the header leaked into the link list, every record
+inherited the *previous* row's product ID, and `resolve_identity` trusted the
+ID over the name. All unit fixtures used `<th>` headers, so tests passed.
+The repository dataset was unaffected (the run's data push never landed;
+cutoff remained 2026-12-25) — only that day's emailed file was wrong.
+
+Fixes:
+1. `parse_prices` is now single-pass: each row's texts, cells and HTML
+   element are kept together; the prodetail link is read from the same `<tr>`
+   (commodity cell first). Header = first row containing "Commodity"
+   (works for `<th>` and `<td>`); pre-header title rows are discarded.
+2. `resolve_identity` demotes a registered ID paired with a foreign display
+   name to UNRESOLVED (`id_name_mismatch`) — the shared ambiguous name
+   "phosphoric acid" stays consistent with both twins.
+3. The pre-email gate now warns on extreme day-over-day jumps (>4× / <0.25×)
+   — a misalignment of this kind cannot pass silently again.
+4. Regression tests: td-header fixture with blank-name row (exact incident
+   shape), mismatch-guard tests, jump-warning test. Suite: 69 passing.
+
+Note on the 2026-12-27 file: it was produced by the pre-fix pipeline
+(PoC of the original three bugs — Urea ≈ 5,675 = mean(Urea, Thiourea),
+single mixed phosphoric column, previous-day prices). It only *looks*
+familiar; its values are wrong and it should be superseded by the
+corrected 2026-12-29 file.

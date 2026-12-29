@@ -278,6 +278,28 @@ def validate_report_frame(
                 sample = ", ".join(pd.Timestamp(d).date().isoformat() for d in bad["date"].head(5))
                 errors.append(f"{label}: {len(bad)} giá <= 0 (ví dụ ngày {sample}).")
 
+    # Extreme day-over-day jumps are a misalignment symptom (2026-12-29
+    # incident: Sugar 5,086.67 → 434,700.00). Warning only — never blocks a
+    # legitimate move — but a human must eyeball these before sending.
+    if "date" in pivoted.columns:
+        ordered = pivoted.sort_values("date")
+        for label in REPORT_DISPLAY_NAMES:
+            if label not in ordered.columns:
+                continue
+            vals = pd.to_numeric(ordered[label], errors="coerce")
+            prev = vals.shift(1)
+            mask = vals.notna() & prev.notna() & (prev > 0) & ((vals / prev > 4) | (vals / prev < 0.25))
+            if mask.any():
+                dates = pd.to_datetime(ordered.loc[mask, "date"])
+                examples = "; ".join(
+                    f"{d.date()}: {p:,.2f} → {v:,.2f}"
+                    for d, p, v in zip(dates.head(5), prev[mask].head(5), vals[mask].head(5))
+                )
+                warnings.append(
+                    f"{label}: {int(mask.sum())} ngày nhảy giá bất thường "
+                    f"(>4× hoặc <0.25× ngày trước) — cần kiểm tra nguồn trước khi gửi ({examples})."
+                )
+
     if meta.unresolved_rows:
         warnings.append(
             f"{meta.unresolved_rows} bản ghi Phosphoric acid cũ không phân định được "

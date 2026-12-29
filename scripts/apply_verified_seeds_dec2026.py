@@ -15,6 +15,11 @@ Provenance (fetched from sunsirs.com on 2026-12-29):
   give 28,192.67 for 2026-12-24. The corrected value is applied here.
   Note: a future lookback re-scrape of the 1223 page would re-read the stale
   archived value — SunSirs-side inconsistency, flagged in the verification doc.
+* Assessments 2026-12-28/29 for ALL seven report products, from the
+  prodetail detail-page histories (89/708/709/1367/355/236/564) fetched
+  live on 2026-12-29. Added after the 2026-12-29 parser incident
+  (docs/DATA_QUALITY_AUDIT.md) corrupted that day's emailed file; the repo
+  dataset itself was unaffected (cutoff stayed 2026-12-25).
 
 Seeds are appended through the scraper's own dedup (product_id key), so
 re-running is idempotent. A `.bak` backup is written first (git-ignored).
@@ -74,6 +79,27 @@ CORRECTIONS = [
     ("2026-12-24", "2026-12-23", "Phosphorus yellow", "708", "28,159.33", "28,192.67"),
 ]
 
+# Live-verified from prodetail histories on 2026-12-29 (detail pages list
+# every calendar day; the Friday→Monday pairs below use the previous
+# *trading* day as requested/previous, matching daily-page semantics).
+# (assessment, requested/previous, commodity, sid, prev, curr)
+VERIFIED_ROWS_DEC28_29 = [
+    ("2026-12-28", "2026-12-25", "Urea", "89", "1,827.50", "1,820.00"),
+    ("2026-12-29", "2026-12-28", "Urea", "89", "1,820.00", "1,820.00"),
+    ("2026-12-28", "2026-12-25", "Phosphorus yellow", "708", "28,192.67", "28,192.67"),
+    ("2026-12-29", "2026-12-28", "Phosphorus yellow", "708", "28,192.67", "28,192.67"),
+    ("2026-12-28", "2026-12-25", "Phosphoric acid", "709", "8,150.00", "8,150.00"),
+    ("2026-12-29", "2026-12-28", "Phosphoric acid", "709", "8,150.00", "8,150.00"),
+    ("2026-12-28", "2026-12-25", "Phosphoric acid", "1367", "7,650.00", "7,650.00"),
+    ("2026-12-29", "2026-12-28", "Phosphoric acid", "1367", "7,650.00", "7,650.00"),
+    ("2026-12-28", "2026-12-25", "Hydrochloric acid", "355", "175.71", "175.71"),
+    ("2026-12-29", "2026-12-28", "Hydrochloric acid", "355", "175.71", "175.71"),
+    ("2026-12-28", "2026-12-25", "Sulfuric acid", "236", "987.50", "962.50"),
+    ("2026-12-29", "2026-12-28", "Sulfuric acid", "236", "962.50", "962.50"),
+    ("2026-12-28", "2026-12-25", "White granulated sugar", "564", "5,056.67", "5,063.33"),
+    ("2026-12-29", "2026-12-28", "White granulated sugar", "564", "5,063.33", "5,060.00"),
+]
+
 
 def _num(s: str) -> float:
     return float(s.replace(",", ""))
@@ -98,7 +124,7 @@ def build_seed_records() -> list[dict]:
             "product_id": pid, "identity_resolution": res,
             "date_chain_verified": True,
         })
-    for assess, req, name, sid, prev, curr in CORRECTIONS:
+    for assess, req, name, sid, prev, curr in CORRECTIONS + VERIFIED_ROWS_DEC28_29:
         pid, res = resolve_identity(name, sid)
         records.append({
             "date": assess, "requested_date": req, "previous_date": req,
@@ -126,6 +152,9 @@ def main() -> int:
     print(f"✅ Seeds applied → {PARQUET} ({len(combined)} rows)")
     print(f"   verified phosphoric rows: {len(seeded)} "
           f"({seeded['date'].min()} .. {seeded['date'].max()})")
+    u = combined[(combined.Commodity == "Urea")
+                 & (combined.date.isin(["2026-12-28", "2026-12-29"]))]
+    print(f"   Urea 12-28/29: {u.sort_values('date')['Current day price'].tolist()}")
     p = combined[(combined.Commodity == "Phosphorus yellow") & (combined.date == "2026-12-24")]
     print(f"   Phosphorus yellow 2026-12-24: {p['Current day price'].tolist()}")
     return 0

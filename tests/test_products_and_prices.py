@@ -6,7 +6,7 @@ from src.common.prices import (
     clean_price_value,
     select_current_price_column,
 )
-from src.common.products import RES_VERIFIED_ID, resolve_identity
+from src.common.products import RES_ID_NAME_MISMATCH, RES_VERIFIED_ID, resolve_identity
 
 
 # ── Phosphoric acid identity ────────────────────────────────────────────────
@@ -42,6 +42,26 @@ def test_specific_wet_name_resolves_without_id():
 def test_urea_by_verified_id():
     pid, res = resolve_identity("Urea", "89")
     assert (pid, res) == ("UREA", "verified_id")
+
+
+# ── ID↔name mismatch guard (2026-12-29 row-drift incident) ─────────────────
+def test_registered_id_with_foreign_name_is_unresolved():
+    # Parser drift symptoms from the incident: neighbour's name + wrong ID.
+    for name, sid in [("Cryolite", "1367"), ("Caustic soda", "89"),
+                      ("Raw silk", "564"), ("Hydrofluoric acid", "355")]:
+        pid, res = resolve_identity(name, sid)
+        assert pid == "UNRESOLVED", (name, sid)
+        assert res == RES_ID_NAME_MISMATCH, (name, sid)
+
+
+def test_registered_id_with_matching_name_still_verified():
+    assert resolve_identity("Urea", "89") == ("UREA", RES_VERIFIED_ID)
+    assert resolve_identity("White granulated sugar", "564")[0] == "WHITE_GRANULATED_SUGAR"
+    # Shared ambiguous display name is consistent with BOTH phosphoric twins.
+    assert resolve_identity("Phosphoric acid", "1367")[0] == "WET_PROCESS_PHOSPHORIC_ACID"
+    assert resolve_identity("Wet Process Phosphoric Acid", "1367")[0] == "WET_PROCESS_PHOSPHORIC_ACID"
+    # Empty name with a registered ID: nothing contradicts the ID.
+    assert resolve_identity("", "708")[0] == "PHOSPHORUS_YELLOW"
 
 
 # ── Current-day price column selection (the historical Urea bug) ───────────

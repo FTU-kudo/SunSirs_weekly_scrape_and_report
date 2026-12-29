@@ -5,14 +5,34 @@ from scripts.apply_verified_seeds_dec2026 import apply_seeds, build_seed_records
 from src.commodities.sunsirs_scraper import append_rows_to_parquet
 
 
-def test_seed_records_cover_dec07_to_dec25_both_phosphoric():
+def test_seed_records_cover_dec07_to_dec29_both_phosphoric():
     recs = build_seed_records()
     pa = [r for r in recs if r["Commodity"] == "Phosphoric acid"]
     dates709 = sorted(r["date"] for r in pa if r["sunsirs_product_id"] == "709")
     dates1367 = sorted(r["date"] for r in pa if r["sunsirs_product_id"] == "1367")
     assert dates709 == dates1367
-    assert dates709[0] == "2026-12-07" and dates709[-1] == "2026-12-25"
-    assert len(dates709) == 15  # trading days Dec 7-11, 14-18, 21-25
+    assert dates709[0] == "2026-12-07" and dates709[-1] == "2026-12-29"
+    assert len(dates709) == 17  # trading days Dec 7-11, 14-18, 21-25, 28-29
+
+
+def test_dec28_29_rows_cover_all_seven_products():
+    recs = build_seed_records()
+    for assess in ("2026-12-28", "2026-12-29"):
+        day = [r for r in recs if r["date"] == assess]
+        assert sorted(r["sunsirs_product_id"] for r in day) == \
+            ["1367", "236", "355", "564", "708", "709", "89"]
+
+
+def test_dec28_29_spot_values():
+    recs = {(r["date"], r["sunsirs_product_id"]): r for r in build_seed_records()}
+    assert recs[("2026-12-28", "89")]["Current day price"] == "1,820.00"
+    assert recs[("2026-12-29", "89")]["Current day price"] == "1,820.00"
+    assert recs[("2026-12-28", "709")]["Current day price"] == "8,150.00"
+    assert recs[("2026-12-29", "1367")]["Current day price"] == "7,650.00"
+    assert recs[("2026-12-28", "236")]["Current day price"] == "962.50"
+    assert recs[("2026-12-28", "564")]["Current day price"] == "5,063.33"
+    assert recs[("2026-12-29", "564")]["Current day price"] == "5,060.00"
+    assert recs[("2026-12-29", "355")]["Current day price"] == "175.71"
 
 
 def test_seed_spot_values():

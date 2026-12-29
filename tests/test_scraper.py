@@ -125,6 +125,52 @@ def test_get_last_saved_date(tmp_path, daily_html):
     assert scraper.get_last_saved_date(tmp_path / "missing.parquet") is None
 
 
+# Regression (2026-12-29 incident): the live SunSirs header row uses <td>,
+# not <th>. The old two-pass parser leaked the header into its link list and
+# shifted every product ID by one row (Cryolite→Wet, Raw silk→Sugar,
+# Caustic soda→Urea). This fixture mirrors the live page shape, including a
+# blank-name row mid-table.
+TD_HEADER_HTML = """
+<html><body><div>100 Spot Commodities Price Chart - 24/12/2026</div>
+<div>It was assessed by SunSirs that in the tracked commodities, prices changed on 24/12/2026.</div>
+<table>
+<tr><td>Commodity</td><td>Sectors</td><td>12-23</td><td>12-24</td><td>Change</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-89.html">Urea</a></td><td>Chemical</td><td>1,810.00</td><td>1,822.50</td><td>0.69%</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-368.html">Caustic soda</a></td><td>Chemical</td><td>600.00</td><td>600.00</td><td>0.00%</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-709.html">Phosphoric acid</a></td><td>Chemical</td><td>8,150.00</td><td>8,150.00</td><td>0.00%</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-1367.html">Phosphoric acid</a></td><td>Chemical</td><td>7,616.67</td><td>7,650.00</td><td>0.44%</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-557.html">Cryolite</a></td><td>Chemical</td><td>8,900.00</td><td>8,900.00</td><td>0.00%</td></tr>
+<tr><td></td><td>Chemical</td><td>53,833.33</td><td>53,833.33</td><td>0.00%</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-564.html">White granulated sugar</a></td><td>Chemical</td><td>5,086.67</td><td>5,086.67</td><td>0.00%</td></tr>
+<tr><td><a href="https://sunsirs.com/uk/prodetail-322.html">Raw silk</a></td><td>Chemical</td><td>434,700.00</td><td>434,700.00</td><td>0.00%</td></tr>
+</table></body></html>
+"""
+
+
+def test_parse_td_header_no_id_shift():
+    records = scraper.parse_prices(TD_HEADER_HTML, date(2026, 12, 23))
+    by_sid = {r["sunsirs_product_id"]: r for r in records}
+    assert by_sid["89"]["Commodity"] == "Urea"
+    assert by_sid["89"]["product_id"] == "UREA"
+    assert by_sid["89"]["Current day price"] == "1,822.50"
+    assert by_sid["709"]["product_id"] == "PHOSPHORIC_ACID"
+    assert by_sid["709"]["Current day price"] == "8,150.00"
+    assert by_sid["1367"]["product_id"] == "WET_PROCESS_PHOSPHORIC_ACID"
+    assert by_sid["1367"]["Current day price"] == "7,650.00"
+    assert by_sid["564"]["product_id"] == "WHITE_GRANULATED_SUGAR"
+    assert by_sid["564"]["Current day price"] == "5,086.67"
+    # Neighbours must NOT inherit a registered product_id.
+    assert by_sid["557"]["Commodity"] == "Cryolite"
+    assert by_sid["557"]["product_id"] == ""
+    assert by_sid["322"]["Commodity"] == "Raw silk"
+    assert by_sid["322"]["product_id"] == ""
+    assert by_sid["368"]["product_id"] == ""
+    # Exactly one record per registered product (no shifted duplicates).
+    pids = [r["product_id"] for r in records if r["product_id"]]
+    assert sorted(pids) == ["PHOSPHORIC_ACID", "UREA",
+                            "WET_PROCESS_PHOSPHORIC_ACID", "WHITE_GRANULATED_SUGAR"]
+
+
 def test_clean_price_series_strict():
     s = pd.Series(["1,822.50", "", "-", "abc", "1.2.3"])
     out = scraper.clean_price(s)

@@ -61,3 +61,28 @@ with dates = SunSirs assessment dates (Asia/Ho_Chi_Minh).
   (7 columns, cutoff 2026-12-25) instead of the old screenshot file.
 - The Phosphorus-yellow 12-24 figure changed (28,159.33 → 28,192.67);
   the screenshot already sent internally had the old column values.
+
+## Addendum 2026-12-29 — Dec-29 run incident & corrected file (cutoff 2026-12-29)
+
+The first manual run of the new scraper emailed a corrupt file: rows from
+2026-12-14 onward carried neighbouring commodities' prices (see
+`DATA_QUALITY_AUDIT.md` → "Incident 2026-12-29"). Root cause fixed
+(single-pass row parsing + ID/name mismatch guard + extreme-jump warning).
+The repo dataset was never corrupted (cutoff stayed 2026-12-25); only that
+day's emailed attachment was wrong. **Do not forward the Dec-29 attachment
+or the Dec-27 file** (the latter is pre-fix output: Urea ≈ 5,675 averaged
+with Thiourea, one mixed phosphoric column).
+
+Corrected file: cutoff **2026-12-29**, 17 trading days 07–29/12, zero
+missing cells. New verified rows (live prodetail histories, 2026-12-29):
+
+| Date | Urea | Phosphorus yellow | Wet Process Phosphoric Acid | Phosphoric Acid | Hydrochloric acid | Sulfuric acid | White granulated sugar |
+|---|---|---|---|---|---|---|---|
+| 2026-12-28 | 1,820.00 | 28,192.67 | 7,650.00 | 8,150.00 | 175.71 | 962.50 | 5,063.33 |
+| 2026-12-29 | 1,820.00 | 28,192.67 | 7,650.00 | 8,150.00 | 175.71 | 962.50 | 5,060.00 |
+
+Sat/Sun 26–27/12 have no daily assessment (detail pages show prices
+unchanged from Friday: Urea 1,827.50, Sulfuric 987.50, Sugar 5,056.67, …);
+the report keeps trading-day rows only, as in previous December files.
+Early-history phosphoric cells are blank by design: legacy rows lost their
+product IDs and honestly cannot be split (2,380 rows excluded, flagged).

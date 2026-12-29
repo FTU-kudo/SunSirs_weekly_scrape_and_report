@@ -58,6 +58,19 @@ def test_frame_phosphoric_columns_are_separate_not_averaged():
     assert pd.Timestamp(meta.cutoff).date() == date(2026, 12, 25)
 
 
+def test_extreme_jump_warns_but_does_not_block():
+    """2026-12-29 incident symptom: Sugar 5,086.67 → 434,700 (Raw silk price)."""
+    rows = _new_schema_rows()
+    sugar25 = rows[(rows.product_id == "WHITE_GRANULATED_SUGAR")].iloc[0].to_dict()
+    sugar24 = dict(sugar25, date="2026-12-24", previous_date="2026-12-23",
+                   requested_date="2026-12-23", source_date="2026-12-24",
+                   **{"Previous day price": "5,120.00", "Current day price": "5,086.67"})
+    rows.loc[rows.product_id == "WHITE_GRANULATED_SUGAR", "Current day price"] = "434,700.00"
+    rows = pd.concat([rows, pd.DataFrame([sugar24])], ignore_index=True)
+    _frame, _meta, warnings = build_validated_report_frame(rows, today=date(2026, 12, 29))
+    assert any("White granulated sugar" in w and "nhảy giá" in w for w in warnings)
+
+
 def test_frame_conflicting_duplicates_are_fatal_not_averaged():
     rows = _new_schema_rows()
     dup = rows.iloc[[3]].copy()  # PHOSPHORIC_ACID 2026-12-25
