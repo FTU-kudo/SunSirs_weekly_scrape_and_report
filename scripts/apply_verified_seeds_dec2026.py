@@ -100,6 +100,52 @@ VERIFIED_ROWS_DEC28_29 = [
     ("2026-12-29", "2026-12-28", "White granulated sugar", "564", "5,063.33", "5,060.00"),
 ]
 
+# Dec 14–25 *current-day* values for the five non-phosphoric report products,
+# from the verified Dec-07..25 table in
+# docs/CUSTOMER_REPORT_VERIFICATION_2026-12-25.md (cross-checked live).
+# Previous-day price = previous trading day's current (chain); requested =
+# previous trading day. These rows exist to repair main's parquet after the
+# Dec-29 bot commit replaced the legacy rows with shifted garbage
+# (scripts/repair_incident_2026_12_29.py). Phosphorus yellow 2026-12-24 is
+# handled by CORRECTIONS above (revised value) and skipped here.
+_DEC14_25_CURR = {
+    "89": {"2026-12-11": 1752.50, "2026-12-14": 1750.00, "2026-12-15": 1755.00,
+           "2026-12-16": 1762.50, "2026-12-17": 1762.50, "2026-12-18": 1767.50,
+           "2026-12-21": 1770.00, "2026-12-22": 1780.00, "2026-12-23": 1807.50,
+           "2026-12-24": 1822.50, "2026-12-25": 1827.50},
+    "708": {"2026-12-11": 28263.00, "2026-12-14": 28263.00, "2026-12-15": 28263.00,
+            "2026-12-16": 28229.67, "2026-12-17": 28192.67, "2026-12-18": 28192.67,
+            "2026-12-21": 28159.33, "2026-12-22": 28159.33, "2026-12-23": 28159.33,
+            "2026-12-24": 28192.67, "2026-12-25": 28192.67},
+    "355": {"2026-12-11": 174.29, "2026-12-14": 172.86, "2026-12-15": 172.86,
+            "2026-12-16": 177.14, "2026-12-17": 177.14, "2026-12-18": 177.14,
+            "2026-12-21": 182.86, "2026-12-22": 182.86, "2026-12-23": 182.86,
+            "2026-12-24": 182.86, "2026-12-25": 175.71},
+    "236": {"2026-12-11": 1150.00, "2026-12-14": 1150.00, "2026-12-15": 1150.00,
+            "2026-12-16": 1137.50, "2026-12-17": 1112.50, "2026-12-18": 1112.50,
+            "2026-12-21": 1077.50, "2026-12-22": 1065.00, "2026-12-23": 1065.00,
+            "2026-12-24": 987.50, "2026-12-25": 987.50},
+    "564": {"2026-12-11": 5113.33, "2026-12-14": 5113.33, "2026-12-15": 5120.00,
+            "2026-12-16": 5120.00, "2026-12-17": 5120.00, "2026-12-18": 5093.33,
+            "2026-12-21": 5093.33, "2026-12-22": 5086.67, "2026-12-23": 5086.67,
+            "2026-12-24": 5086.67, "2026-12-25": 5056.67},
+}
+_DEC14_25_NAMES = {"89": "Urea", "708": "Phosphorus yellow",
+                   "355": "Hydrochloric acid", "236": "Sulfuric acid",
+                   "564": "White granulated sugar"}
+
+
+def _dec14_25_rows() -> list[tuple]:
+    rows = []
+    for sid, curr in _DEC14_25_CURR.items():
+        dates = sorted(curr)
+        for prev_d, assess in zip(dates, dates[1:]):
+            if (sid, assess) == ("708", "2026-12-24"):
+                continue  # covered by CORRECTIONS (SunSirs-revised value)
+            rows.append((assess, prev_d, _DEC14_25_NAMES[sid], sid,
+                         f"{curr[prev_d]:,.2f}", f"{curr[assess]:,.2f}"))
+    return rows
+
 
 def _num(s: str) -> float:
     return float(s.replace(",", ""))
@@ -124,7 +170,8 @@ def build_seed_records() -> list[dict]:
             "product_id": pid, "identity_resolution": res,
             "date_chain_verified": True,
         })
-    for assess, req, name, sid, prev, curr in CORRECTIONS + VERIFIED_ROWS_DEC28_29:
+    for assess, req, name, sid, prev, curr in \
+            CORRECTIONS + VERIFIED_ROWS_DEC28_29 + _dec14_25_rows():
         pid, res = resolve_identity(name, sid)
         records.append({
             "date": assess, "requested_date": req, "previous_date": req,

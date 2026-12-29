@@ -35,6 +35,21 @@ def test_dec28_29_spot_values():
     assert recs[("2026-12-29", "355")]["Current day price"] == "175.71"
 
 
+def test_dec14_25_rows_for_five_products():
+    recs = build_seed_records()
+    day14 = sorted(r["sunsirs_product_id"] for r in recs if r["date"] == "2026-12-14")
+    assert day14 == ["1367", "236", "355", "564", "708", "709", "89"]
+    by = {(r["date"], r["sunsirs_product_id"]): r for r in recs}
+    assert by[("2026-12-14", "89")]["Current day price"] == "1,750.00"
+    assert by[("2026-12-14", "89")]["Previous day price"] == "1,752.50"  # Dec-11 anchor
+    assert by[("2026-12-23", "89")]["Current day price"] == "1,807.50"
+    assert by[("2026-12-25", "236")]["Current day price"] == "987.50"
+    assert by[("2026-12-25", "564")]["Previous day price"] == "5,086.67"
+    # PY 12-24 comes from CORRECTIONS (revised), exactly once.
+    py24 = [r for r in recs if r["date"] == "2026-12-24" and r["sunsirs_product_id"] == "708"]
+    assert len(py24) == 1 and py24[0]["Current day price"] == "28,192.67"
+
+
 def test_seed_spot_values():
     recs = {(r["date"], r["sunsirs_product_id"]): r for r in build_seed_records()}
     assert recs[("2026-12-18", "709")]["Current day price"] == "8,212.50"
