@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SunSirs Chemical Commodities Dashboard</title>
+<style>
+  :root{--bg:#eef2f7;--panel:#fff;--ink:#17202b;--muted:#68788c;--line:#d8e1ec;--accent:#1f4e79;--accent2:#2e86ab}
+  body.dark{--bg:#0f1620;--panel:#182231;--ink:#e8eff7;--muted:#93a5bb;--line:#2a3a4f;--accent:#7fb3d5}
+  *{box-sizing:border-box}
+  body{margin:0;font:14px/1.45 -apple-system,Segoe UI,Roboto,Arial,sans-serif;background:var(--bg);color:var(--ink)}
+  header{display:flex;justify-content:space-between;align-items:flex-start;padding:12px 18px;background:var(--panel);border-bottom:1px solid var(--line)}
+  header h1{font-size:19px;margin:0}
+  header .sub{color:var(--muted);font-size:12px;margin-top:2px}
+  .pill{border:1px solid var(--line);border-radius:8px;padding:4px 10px;font-size:12px;color:var(--muted);background:var(--panel)}
+  button{cursor:pointer;border:1px solid var(--line);background:var(--panel);color:var(--ink);border-radius:8px;padding:6px 12px}
+  button:hover{border-color:var(--accent2)}
+  #layout{display:flex;min-height:calc(100vh - 62px)}
+  aside{width:300px;flex:0 0 300px;background:var(--panel);border-right:1px solid var(--line);padding:12px;display:flex;flex-direction:column;gap:8px}
+  aside h3{margin:4px 0;font-size:11px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted);display:flex;justify-content:space-between}
+  #search{width:100%;padding:8px 10px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}
+  #list{overflow-y:auto;flex:1;min-height:200px;max-height:52vh;border:1px solid var(--line);border-radius:8px;padding:6px}
+  #list label{display:flex;gap:7px;align-items:flex-start;padding:3px 4px;border-radius:5px;cursor:pointer;font-size:13px}
+  #list label:hover{background:var(--bg)}
+  #list .warn{color:#b7791f;font-size:11px}
+  .views{display:flex;flex-direction:column;gap:4px}
+  .views button{text-align:left}
+  .views button.on{background:var(--accent);color:#fff;border-color:var(--accent)}
+  main{flex:1;padding:16px;min-width:0}
+  .card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}
+  .card h2{margin:0 0 4px;font-size:16px}
+  .card p{margin:0 0 10px;color:var(--muted);font-size:12.5px}
+  canvas{width:100%;height:320px;display:block}
+  table{border-collapse:collapse;width:100%;font-size:12.5px}
+  th,td{border:1px solid var(--line);padding:5px 8px;text-align:right}
+  th{background:var(--bg);text-align:center}
+  td:first-child,th:first-child{text-align:left;white-space:nowrap}
+  .empty{text-align:center;padding:60px 20px;color:var(--muted)}
+  .empty .big{font-size:44px}
+  .note{background:#fff7e0;border:1px solid #ead98c;color:#6b5510;border-radius:8px;padding:8px 12px;font-size:12px;margin-bottom:12px}
+  body.dark .note{background:#2c2410;color:#e5cf8a;border-color:#5a4a1c}
+  @media(max-width:860px){#layout{flex-direction:column}aside{width:100%;flex:none}}
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>🧪 SunSirs Chemical Commodities Dashboard</h1>
+    <div class="sub" id="subtitle">Loading…</div>
+  </div>
+  <div style="display:flex;gap:8px;align-items:center">
+    <span class="pill" id="updated"></span>
+    <button id="darkBtn">🌙 Dark mode</button>
+  </div>
+</header>
+<div id="layout">
+  <aside>
+    <h3><span>Select commodities</span><span class="pill" id="selCount">0 selected</span></h3>
+    <div style="font-size:12px;color:var(--muted)">Click above to browse commodities</div>
+    <input id="search" type="search" placeholder="Search commodities…">
+    <div style="display:flex;gap:6px">
+      <button id="addVisible" style="flex:1">+ Add all visible</button>
+      <button id="clearAll">Clear</button>
+    </div>
+    <div id="list"></div>
+    <h3>Analysis view</h3>
+    <div class="views" id="views">
+      <button data-view="overview" class="on">📈 Overview</button>
+      <button data-view="performance">🎯 Performance</button>
+      <button data-view="volatility">📊 Volatility</button>
+      <button data-view="correlation">🔗 Correlation</button>
+      <button data-view="seasonality">🌿 Seasonality</button>
+      <button data-view="signals">⚡ Signals</button>
+    </div>
+  </aside>
+  <main id="main"></main>
+</div>
+
+<script>
+const PALETTE = ["#1f77b4","#d62728","#2ca02c","#ff7f0e","#9467bd","#8c564b","#e377c2","#17becf","#bcbd22","#7f7f7f","#0057b8","#c71585"];
+let DATA=null, selected=new Set(), view="overview";
+const $=id=>document.getElementById(id);
+const fmt=(v,d=2)=>v==null||Number.isNaN(v)?"—":Number(v).toLocaleString("en-US",{minimumFractionDigits:d,maximumFractionDigits:d});
+
+function seriesByName(name){return DATA.series.find(s=>s.name===name)}
+function pricesMap(s){const m=new Map(); for(const [i,p] of s.points) m.set(i,p); return m}
+function returns(s){const r=new Map(); let prev=null; for(const [i,p] of s.points){ if(prev!=null&&prev!==0) r.set(i,(p-prev)/prev*100); prev=p;} return r}
+
+function drawChart(canvas, traces, opts={}){
+  const dpr=window.devicePixelRatio||1, W=canvas.clientWidth, H=canvas.clientHeight;
+  canvas.width=W*dpr; canvas.height=H*dpr;
+  const ctx=canvas.getContext("2d"); ctx.scale(dpr,dpr); ctx.clearRect(0,0,W,H);
+  const pad={l:64,r:14,t:12,b:28}, iw=W-pad.l-pad.r, ih=H-pad.t-pad.b;
+  let vals=[]; traces.forEach(t=>t.pts.forEach(p=>vals.push(p[1])));
+  if(!vals.length){ctx.fillStyle=getComputedStyle(document.body).getPropertyValue("--muted");ctx.fillText("No data",pad.l,pad.t+20);return}
+  let lo=Math.min(...vals), hi=Math.max(...vals); if(lo===hi){lo*=0.99;hi*=1.01}
+  const sp=(hi-lo)*0.06||1; lo-=sp; hi+=sp;
+  const x=i=>pad.l+(iw*i/Math.max(1,DATA.dates.length-1));
+  const y=v=>pad.t+ih-(ih*(v-lo)/(hi-lo));
+  ctx.strokeStyle=getComputedStyle(document.body).getPropertyValue("--line"); ctx.fillStyle=getComputedStyle(document.body).getPropertyValue("--muted"); ctx.font="11px Arial";
+  for(let g=0;g<=4;g++){const v=lo+(hi-lo)*g/4, yy=y(v); ctx.beginPath();ctx.moveTo(pad.l,yy);ctx.lineTo(pad.l+iw,yy);ctx.stroke(); ctx.fillText(fmt(v,Math.abs(v)<10?2:0),6,yy+4);}
+  for(let g=0;g<=6;g++){const i=Math.round(g*(DATA.dates.length-1)/6); ctx.fillText(DATA.dates[i].slice(0,7), x(i)-18, H-8);}
+  traces.forEach((t,ti)=>{
+    ctx.strokeStyle=PALETTE[ti%PALETTE.length]; ctx.lineWidth=1.4; ctx.beginPath();
+    t.pts.forEach(([i,v],k)=>{ k?ctx.lineTo(x(i),y(v)):ctx.moveTo(x(i),y(v)); });
+    ctx.stroke();
+  });
+  // legend
+  ctx.font="12px Arial";
+  traces.forEach((t,ti)=>{ctx.fillStyle=PALETTE[ti%PALETTE.length];ctx.fillRect(pad.l+ti*190,pad.t+2,14,4);ctx.fillStyle=getComputedStyle(document.body).getPropertyValue("--muted");ctx.fillText(t.name.slice(0,26),pad.l+ti*190+19,pad.t+9);});
+}
+
+function chartCard(title,desc,canvasId){return `<div class="card"><h2>${title}</h2><p>${desc}</p><canvas id="${canvasId}"></canvas></div>`}
+function selSeries(){return [...selected].map(seriesByName).filter(Boolean)}
+function emptyHTML(){return `<div class="card empty"><div class="big">📊</div><h2>No commodity selected</h2><p>Open the sidebar to browse commodities</p><button onclick="document.getElementById('search').focus()">▶ Select commodities</button></div>`}
+
+function render(){
+  $("selCount").textContent=`${selected.size} selected`;
+  const main=$("main");
+  if(!selected.size){ main.innerHTML=emptyHTML(); return; }
+  const ss=selSeries();
+  const legacyNote = ss.some(s=>s.name.includes("legacy")) ? `<div class="note">⚠ “Phosphoric acid (legacy · unresolved)” mixes the two real phosphoric-acid products (SunSirs IDs were not stored for legacy rows). Use the verified 709 / 1367 series for decisions — see docs/DATA_QUALITY_AUDIT.md.</div>` : "";
+
+  if(view==="overview"){
+    main.innerHTML=legacyNote+chartCard("Price history (CNY/ton)","Current day price by verified SunSirs assessment date.","c1")
+      +`<div class="card"><table><tr><th>Commodity</th><th>Latest</th><th>Latest date</th><th>Change (30d %)</th><th>Points</th></tr>`
+      +ss.map(s=>{const pm=pricesMap(s);const idx=[...pm.keys()];const last=idx[idx.length-1];const old=[...pm.keys()].reverse().find(i=>i<=last-22);const ch=old!=null?(pm.get(last)/pm.get(old)-1)*100:null;
+        return `<tr><td>${s.name}</td><td>${fmt(s.last_price)}</td><td>${s.last}</td><td>${ch==null?"—":fmt(ch,2)}</td><td>${s.n}</td></tr>`}).join("")+`</table></div>`;
+    drawChart($("c1"), ss.map(s=>({name:s.name,pts:s.points})));
+  }
+  else if(view==="performance"){
+    main.innerHTML=legacyNote+chartCard("Rebased price index","Resets all prices to 100 at series start — fair comparison regardless of absolute price levels.","c1");
+    drawChart($("c1"), ss.map(s=>{const b=s.points[0][1];return{name:s.name,pts:s.points.map(([i,p])=>[i,p/b*100])}}));
+  }
+  else if(view==="volatility"){
+    main.innerHTML=legacyNote+chartCard("30-day rolling volatility (%)","Standard deviation of daily returns. Higher = more price risk.","c1");
+    drawChart($("c1"), ss.map(s=>{const r=returns(s);const idx=[...r.keys()].sort((a,b)=>a-b);const vol=[];
+      for(let k=29;k<idx.length;k++){const w=idx.slice(k-29,k+1).map(i=>r.get(i));const m=w.reduce((a,b)=>a+b,0)/30;vol.push([idx[k],Math.sqrt(w.reduce((a,b)=>a+(b-m)**2,0)/29)]);}
+      return{name:s.name,pts:vol}}));
+  }
+  else if(view==="correlation"){
+    const rets=ss.map(s=>returns(s));
+    let head="<tr><th></th>"+ss.map(s=>`<th>${s.name.slice(0,18)}</th>`).join("")+"</tr>";
+    let rows=ss.map((a,i)=>{let cells=ss.map((b,j)=>{
+      if(i===j) return "<td>1.00</td>";
+      const A=rets[i],B=rets[j];const common=[...A.keys()].filter(k=>B.has(k));
+      if(common.length<10) return "<td>—</td>";
+      const ma=common.reduce((s,k)=>s+A.get(k),0)/common.length, mb=common.reduce((s,k)=>s+B.get(k),0)/common.length;
+      let num=0,da=0,db=0; common.forEach(k=>{num+=(A.get(k)-ma)*(B.get(k)-mb);da+=(A.get(k)-ma)**2;db+=(B.get(k)-mb)**2;});
+      return `<td>${da&&db?fmt(num/Math.sqrt(da*db),2):"—"}</td>`;}).join("");
+      return `<tr><td>${a.name.slice(0,26)}</td>${cells}</tr>`;}).join("");
+    main.innerHTML=legacyNote+`<div class="card"><h2>Return correlation matrix</h2><p>✓ Computed on daily returns — not price levels — to avoid spurious correlation from shared trends.</p><div style="overflow:auto"><table>${head}${rows}</table></div></div>`;
+  }
+  else if(view==="seasonality"){
+    main.innerHTML=legacyNote+chartCard("Monthly seasonality pattern","Average price by calendar month (index, series mean = 100). Reveals seasonal procurement windows.","c1");
+    drawChart($("c1"), ss.map(s=>{const byM=Array.from({length:12},()=>[]); s.points.forEach(([i,p])=>byM[Number(DATA.dates[i].slice(5,7))-1].push(p));
+      const mean=s.points.reduce((a,p)=>a+p[1],0)/s.points.length;
+      return{name:s.name,pts:byM.map((v,m)=>[Math.round(m*(DATA.dates.length-1)/11), v.length? (v.reduce((a,b)=>a+b,0)/v.length)/mean*100:0])}}));
+  }
+  else if(view==="signals"){
+    const row=s=>{const v=s.points.map(p=>p[1]);const ma=n=>v.length>=n?v.slice(-n).reduce((a,b)=>a+b,0)/n:null;const m20=ma(20),m50=ma(50),cur=v[v.length-1];
+      const sig=m50==null?"—":(cur>m50&&m20>m50?"Uptrend watch":cur<m50&&m20<m50?"Downtrend watch":"Mixed / range"); return `<tr><td>${s.name}</td><td>${fmt(cur)}</td><td>${fmt(m20)}</td><td>${fmt(m50)}</td><td>${sig}</td></tr>`};
+    main.innerHTML=legacyNote+`<div class="card"><h2>⚡ Procurement signal</h2><p>⚠ Heuristic only — validate with fundamental analysis.</p><table><tr><th>Commodity</th><th>Current price</th><th>MA 20</th><th>MA 50</th><th>Signal</th></tr>${ss.map(row).join("")}</table></div>`;
+  }
+}
+
+function renderList(){
+  const q=$("search").value.trim().toLowerCase();
+  const vis=DATA.series.filter(s=>!q||s.name.toLowerCase().includes(q));
+  $("list").innerHTML = vis.length? vis.map(s=>`<label><input type="checkbox" data-name="${s.name.replace(/"/g,"&quot;")}" ${selected.has(s.name)?"checked":""}><span>${s.name}${s.name.includes("legacy")?' <span class="warn">(unresolved)</span>':""}</span></label>`).join("") : "<div style='padding:8px;color:var(--muted)'>No matches found</div>";
+  document.querySelectorAll("#list input").forEach(cb=>cb.addEventListener("change",()=>{cb.checked?selected.add(cb.dataset.name):selected.delete(cb.dataset.name);render();}));
+  $("list").dataset.visible=vis.map(s=>s.name).join("\n");
+}
+
+fetch("data.json").then(r=>r.json()).then(d=>{
+  DATA=d;
+  $("subtitle").textContent=`${d.meta.date_min} – ${d.meta.date_max} · ${d.meta.source} · ${d.meta.series_exported} series (${d.meta.parquet_distinct_names} commodities in parquet)`;
+  $("updated").textContent=`Updated: ${d.meta.date_max}`;
+  renderList(); render();
+  // Preselect the report commodities (verified where applicable) for a useful first view.
+  ["Urea","Phosphoric Acid (verified · SunSirs 709)","Wet Process Phosphoric Acid (verified · SunSirs 1367)"].forEach(n=>{if(seriesByName(n))selected.add(n)});
+  renderList(); render();
+}).catch(e=>{ $("subtitle").textContent="Failed to load data.json — "+e.message; });
+
+$("search").addEventListener("input",renderList);
+$("addVisible").addEventListener("click",()=>{ ($("list").dataset.visible||"").split("\n").filter(Boolean).forEach(n=>selected.add(n)); renderList(); render(); });
+$("clearAll").addEventListener("click",()=>{selected.clear();renderList();render();});
+$("views").addEventListener("click",e=>{const b=e.target.closest("button");if(!b)return;view=b.dataset.view;document.querySelectorAll("#views button").forEach(x=>x.classList.toggle("on",x===b));render();});
+$("darkBtn").addEventListener("click",()=>document.body.classList.toggle("dark"));
+window.addEventListener("resize",()=>render());
+</script>
+</body>
+</html>

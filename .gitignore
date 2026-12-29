@@ -7,6 +7,7 @@ __pycache__/
 .env
 credentials/
 *.json
+!dashboard/data.json
 
 # Data files (quản lý qua Drive)
 data/raw/**/*.xlsx

@@ -174,6 +174,19 @@ timezone. The email subject, attachment filename and Excel Info sheet use the
 in the data — not the run date, so the report never claims data it does not
 contain.
 
+## 📈 Dashboard (Vercel)
+
+A static dashboard lives in [`dashboard/`](dashboard/) (`index.html` + generated
+`data.json`, built by `scripts/build_dashboard_data.py` from the parquet —
+every commodity name in the parquet is exported, including `Glass`; legacy
+phosphoric-acid rows are shown as a flagged unresolved series alongside the
+verified 709/1367 series). The *Dashboard Data & Vercel Deploy* workflow
+(`.github/workflows/dashboard.yml`, Sundays 13:30 UTC + manual dispatch)
+rebuilds `data.json`, commits it if changed, and deploys `dashboard/` to
+Vercel production when the `VERCEL_TOKEN` / `VERCEL_ORG_ID` /
+`VERCEL_PROJECT_ID` repo secrets are set — or simply connect this repo in
+Vercel with Root Directory `dashboard/` (see `vercel.json`).
+
 ## 🧪 Tests
 
 ```bash
