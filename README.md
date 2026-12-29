@@ -199,6 +199,44 @@ covers phosphoric-acid identification, current-day price selection, strict
 price parsing, Vietnam-timezone/date handling, incremental dedup, the Excel
 output and the "no email when validation fails" gate.
 
+### GitHub-only testing (no email, ever)
+
+`.github/workflows/sunsirs_test.yml` runs the full validation harness
+(`scripts/github_test_run.py`) **directly on GitHub** — no local Python
+needed. It is **manual-dispatch only**, has `permissions: contents: read`,
+and references **no repository secrets**, so it structurally cannot send
+email, push commits, or touch production data. All outputs go to
+`test_output/` and are uploaded as a 14-day-retention artifact.
+
+**Run it:** GitHub repo → **Actions** tab → **🧪 SunSirs TEST — no email,
+artifacts only** → **Run workflow** → pick a mode:
+
+| Mode | What it does |
+|---|---|
+| `full_test` | Everything below (offline suites + live fetch) |
+| `historical_data_test` | Offline fixture suites for all three fixes + report generation |
+| `report_generation_test` | Builds the Excel + email previews through the full production gate, on an isolated test dataset |
+| `live_scraping_test` | Fetches public SunSirs pages, parses them, validates Urea + both phosphoric identities and dates against the live source |
+
+**Download results:** open the finished run → **Artifacts** →
+`sunsirs-test-<mode>-run<id>` (ZIP, 14 days). Inside:
+
+- `summary.md` — overall PASS/FAIL; **any** failed check fails the run
+  (skipped/incomplete is never counted as passed).
+- `phosphoric_report.md` / `urea_report.md` / `datetime_report.md` —
+  per-fix checklists (unique phosphoric identities, never averaged,
+  ambiguous rows flagged; current-day Urea anchors 1,822.50 / 1,827.50 /
+  1,820.00, strict parsing; Asia/Ho_Chi_Minh + UTC, assessment vs request
+  dates, Sunday 20:00 VN schedule).
+- `preview_report.xlsx` — Excel report preview from the isolated test dataset.
+- `email_preview.html` — rendering of the production email's exact
+  subject/body (preview only — **nothing is sent**).
+- `live_report.md` + `live_parsed.csv` — live-source validation (live modes).
+- `pytest_junit.xml`, `pytest.log`, `execution.log` — test-runner output.
+
+If SunSirs is unreachable during a live run, the live suite reports FAIL
+with the reason — it never invents data.
+
 ---
 
 ## ⚠️ Notes
