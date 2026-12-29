@@ -20,6 +20,8 @@ data/processed/**/*.csv
 
 # Test artifacts
 .pytest_cache/
+# GitHub test workflow outputs (sunsirs_test.yml) — artifacts only, never commit
+test_output/
 
 # Giữ cấu trúc thư mục
 !data/**/.gitkeep

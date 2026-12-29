@@ -171,33 +171,23 @@ def build_xlsx_bytes(raw_path: Path | None = None) -> bytes:
 
 
 # ──────────────────────────────────────────────────────────────────────────────
-# Gửi email
+# Nội dung email (thuần dữ liệu — không đọc env, không kết nối mạng)
 # ──────────────────────────────────────────────────────────────────────────────
-def send_email(smtp_factory=None):
+def build_email_content(meta, generated_vn=None):
     """
-    Build + validate TRƯỚC mọi kết nối SMTP. Nếu gate thất bại:
-    DataQualityError được raise và không email nào được gửi.
-    `smtp_factory` chỉ phục vụ test (mock SMTP).
+    Trả về (subject, body, filename) cho email báo cáo tuần.
+
+    Hàm thuần theo meta đã qua gate: không đọc biến môi trường, không chạm
+    mạng. send_email() dùng nguyên văn; harness test trên GitHub
+    (scripts/github_test_run.py) dùng hàm này để render bản xem trước
+    (preview) mà không bao giờ gọi bước gửi.
     """
-    log.info("⏳ Đang build + validate báo cáo (data-quality gate)…")
-    xlsx_bytes, _frame, meta, _warnings = build_report()  # raise nếu gate fail
+    generated_vn = generated_vn or now_vn()
     cutoff_date = pd.Timestamp(meta.cutoff).date()
-    generated_vn = now_vn()
-
-    gmail_user     = os.environ["GMAIL_USER"]
-    gmail_password = os.environ["GMAIL_APP_PASSWORD"]
-    recipients     = [r.strip() for r in os.environ["RECIPIENT_EMAILS"].split(",") if r.strip()]
-
     filename = f"SunSirs_Commodity_Prices_{cutoff_date.strftime('%Y-%m-%d')}.xlsx"
-
-    msg              = MIMEMultipart()
-    msg["From"]      = gmail_user
-    msg["To"]        = gmail_user          # ← hiện tên người gửi, không lộ ai khác
-    msg["Subject"]   = (
+    subject = (
         f"[YSVN] Báo cáo giá hàng hoá SunSirs – dữ liệu đến {cutoff_date.strftime('%d/%m/%Y')}"
     )
-    # Lưu ý: recipients thật sự nằm trong BCC khi gửi (smtp.sendmail bên dưới)
-
     commodity_lines = "\n".join(
         f"  • {p.display_name} ({p.vietnamese_name})" for p in PRODUCTS
     )
@@ -218,6 +208,35 @@ Trân trọng,
 FTU-Kudo.
 
 """.strip()
+    return subject, body, filename
+
+
+# ──────────────────────────────────────────────────────────────────────────────
+# Gửi email
+# ──────────────────────────────────────────────────────────────────────────────
+def send_email(smtp_factory=None):
+    """
+    Build + validate TRƯỚC mọi kết nối SMTP. Nếu gate thất bại:
+    DataQualityError được raise và không email nào được gửi.
+    `smtp_factory` chỉ phục vụ test (mock SMTP).
+    """
+    log.info("⏳ Đang build + validate báo cáo (data-quality gate)…")
+    xlsx_bytes, _frame, meta, _warnings = build_report()  # raise nếu gate fail
+    cutoff_date = pd.Timestamp(meta.cutoff).date()
+    generated_vn = now_vn()
+
+    gmail_user     = os.environ["GMAIL_USER"]
+    gmail_password = os.environ["GMAIL_APP_PASSWORD"]
+    recipients     = [r.strip() for r in os.environ["RECIPIENT_EMAILS"].split(",") if r.strip()]
+
+    # Nội dung thuần dữ liệu (dùng chung với email preview của test harness):
+    subject, body, filename = build_email_content(meta, generated_vn)
+
+    msg              = MIMEMultipart()
+    msg["From"]      = gmail_user
+    msg["To"]        = gmail_user          # ← hiện tên người gửi, không lộ ai khác
+    msg["Subject"]   = subject
+    # Lưu ý: recipients thật sự nằm trong BCC khi gửi (smtp.sendmail bên dưới)
 
     msg.attach(MIMEText(body, "plain", "utf-8"))
 

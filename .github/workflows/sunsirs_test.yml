@@ -1,0 +1,97 @@
+name: 🧪 SunSirs TEST — no email, artifacts only
+
+# SAFETY PROPERTIES (structural, verified by suite C in the harness):
+# - Manual dispatch ONLY. There is no cron schedule, no push trigger and
+#   no pull_request trigger in this file, so this workflow can never fire
+#   on its own and can never trigger the production workflow.
+# - permissions is contents: read — this workflow cannot push, commit or
+#   modify any file in the repository (including production datasets).
+# - No repository secrets are referenced anywhere in this file, so mail
+#   credentials needed by production are not even present in the
+#   environment of any step. The harness (scripts/github_test_run.py)
+#   contains no mail-transport code and never invokes the production
+#   delivery function; it only renders an email preview to HTML.
+# - Every output is written under test_output/ and uploaded as a build
+#   artifact (14-day retention). Nothing is committed back.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Test mode (all modes are email-free)"
+        required: true
+        default: full_test
+        type: choice
+        options:
+          - full_test
+          - historical_data_test
+          - report_generation_test
+          - live_scraping_test
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sunsirs-test
+  cancel-in-progress: false
+
+env:
+  TZ: Asia/Ho_Chi_Minh
+  PYTHONUNBUFFERED: "1"
+
+jobs:
+  test:
+    name: SunSirs test (${{ inputs.mode }})
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout (read-only, no persisted credentials)
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
+
+      - name: Run test harness (${{ inputs.mode }})
+        id: harness
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p test_output
+          python scripts/github_test_run.py --mode "${{ inputs.mode }}" --output-dir test_output 2>&1 | tee test_output/execution.log
+
+      - name: Run offline pytest suite (mocked SunSirs, no network delivery)
+        id: pytest
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          mkdir -p test_output
+          python -m pytest tests -q --junitxml=test_output/pytest_junit.xml 2>&1 | tee test_output/pytest.log
+
+      - name: Upload test artifacts (14-day retention)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sunsirs-test-${{ inputs.mode }}-run${{ github.run_id }}
+          path: test_output/
+          retention-days: 14
+          if-no-files-found: error
+
+      - name: Fail the job if any suite failed or did not complete
+        if: always()
+        run: |
+          if [ "${{ steps.harness.outcome }}" != "success" ]; then
+            echo "::error::Test harness failed or did not complete (see summary.md inside the uploaded artifact). Nothing is marked passed silently."
+            exit 1
+          fi
+          if [ "${{ steps.pytest.outcome }}" != "success" ]; then
+            echo "::error::Pytest suite failed or did not complete (see pytest_junit.xml inside the uploaded artifact)."
+            exit 1
+          fi
+          echo "All test suites passed. No email was sent (this workflow has no mail access by construction)."
