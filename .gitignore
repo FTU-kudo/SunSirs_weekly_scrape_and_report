@@ -14,6 +14,12 @@ data/raw/**/*.csv
 data/processed/**/*.xlsx
 data/processed/**/*.csv
 
+# Migration backups (bản gốc vẫn khôi phục được từ git history)
+*.bak
+
+# Test artifacts
+.pytest_cache/
+
 # Giữ cấu trúc thư mục
 !data/**/.gitkeep
 
