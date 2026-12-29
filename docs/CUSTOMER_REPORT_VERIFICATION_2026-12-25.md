@@ -68,8 +68,10 @@ The first manual run of the new scraper emailed a corrupt file: rows from
 2026-12-14 onward carried neighbouring commodities' prices (see
 `DATA_QUALITY_AUDIT.md` → "Incident 2026-12-29"). Root cause fixed
 (single-pass row parsing + ID/name mismatch guard + extreme-jump warning).
-The repo dataset was never corrupted (cutoff stayed 2026-12-25); only that
-day's emailed attachment was wrong. **Do not forward the Dec-29 attachment
+The run's bot commit also landed the corrupted parquet on `main`; it was
+repaired the same day (5,222 shifted rows removed, verified seeds
+re-applied — see audit doc). Final dataset re-verified: Dec 07–29 grid
+complete, zero missing, zero ID/name mismatches. **Do not forward the Dec-29 attachment
 or the Dec-27 file** (the latter is pre-fix output: Urea ≈ 5,675 averaged
 with Thiourea, one mixed phosphoric column).
 

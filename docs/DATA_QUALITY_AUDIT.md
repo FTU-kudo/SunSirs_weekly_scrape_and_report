@@ -246,8 +246,16 @@ the header differently (first pass: rows with `<th>`; the live SunSirs header
 row uses `<td>`), so the header leaked into the link list, every record
 inherited the *previous* row's product ID, and `resolve_identity` trusted the
 ID over the name. All unit fixtures used `<th>` headers, so tests passed.
-The repository dataset was unaffected (the run's data push never landed;
-cutoff remained 2026-12-25) — only that day's emailed file was wrong.
+The run's bot commit (`0172eb4` "Auto update SunSirs 2026-12-29") DID land
+the corrupted parquet on `main` (581,485 rows). Repaired the same day
+(PR #5): `scripts/repair_incident_2026_12_29.py` deleted all 5,222 shifted
+rows (assessment ≥ 2026-12-14 carrying a prodetail ID) from main's parquet
+and re-applied every verified seed record (phosphoric Dec 07–29, the five
+other report products Dec 14–25, all seven Dec 28–29, PY 12-24 correction).
+Legacy rows underneath were intact (non-report commodities were never
+replaced — different dedup keys); a `.pre-repair-dec29.bak` backup of the
+corrupted file was kept. Non-report commodities have no 26–29/12 rows until
+the next fixed-parser run's lookback refills them.
 
 Fixes:
 1. `parse_prices` is now single-pass: each row's texts, cells and HTML
@@ -260,7 +268,7 @@ Fixes:
 3. The pre-email gate now warns on extreme day-over-day jumps (>4× / <0.25×)
    — a misalignment of this kind cannot pass silently again.
 4. Regression tests: td-header fixture with blank-name row (exact incident
-   shape), mismatch-guard tests, jump-warning test. Suite: 69 passing.
+   shape), mismatch-guard tests, jump-warning test. Suite: 70 passing.
 
 Note on the 2026-12-27 file: it was produced by the pre-fix pipeline
 (PoC of the original three bugs — Urea ≈ 5,675 = mean(Urea, Thiourea),

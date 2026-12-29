@@ -18,8 +18,9 @@ Provenance (fetched from sunsirs.com on 2026-12-29):
 * Assessments 2026-12-28/29 for ALL seven report products, from the
   prodetail detail-page histories (89/708/709/1367/355/236/564) fetched
   live on 2026-12-29. Added after the 2026-12-29 parser incident
-  (docs/DATA_QUALITY_AUDIT.md) corrupted that day's emailed file; the repo
-  dataset itself was unaffected (cutoff stayed 2026-12-25).
+  (docs/DATA_QUALITY_AUDIT.md) corrupted that day's emailed file and the
+  bot-committed parquet on main; the repair script removes the shifted
+  rows and re-applies these seeds.
 
 Seeds are appended through the scraper's own dedup (product_id key), so
 re-running is idempotent. A `.bak` backup is written first (git-ignored).
