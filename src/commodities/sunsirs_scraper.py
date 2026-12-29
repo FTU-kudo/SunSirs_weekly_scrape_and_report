@@ -240,28 +240,40 @@ def parse_prices(html: str, d: date) -> list[dict]:
     if not table:
         return []
 
-    rows = table.find_all("tr")
-    headers, data_rows = [], []
-    for row in rows:
-        cells = row.find_all(["th", "td"])
-        texts = [c.get_text(strip=True) for c in cells]
-        if not texts:
+    # ONE pass over the rows: keep each row's texts together with its HTML
+    # element so the prodetail link can never drift onto a neighbouring
+    # row's prices. (The previous two-pass version zipped texts with links
+    # by position; on the live page — whose header row uses <td>, not <th> —
+    # the header leaked into the link list and every product ID shifted by
+    # one row: Cryolite→Wet Phosphoric, Raw silk→Sugar, Caustic soda→Urea.
+    # See docs/DATA_QUALITY_AUDIT.md, incident 2026-12-29.)
+    headers: list[str] | None = None
+    parsed_rows: list[tuple[list[str], list, object]] = []
+    for row_el in table.find_all("tr"):
+        cells = row_el.find_all(["th", "td"], recursive=False)
+        if not cells:
             continue
-        if not headers and row.find("th"):
-            headers = texts
-        else:
-            data_rows.append(texts)
-    if not headers and data_rows:
-        headers = data_rows.pop(0)
-    if not headers:
+        texts = [c.get_text(strip=True) for c in cells]
+        if headers is None:
+            if any("commodity" in t.lower() for t in texts):
+                headers = texts
+            continue  # bỏ hàng tiêu đề trước header thật
+        if not any(texts):
+            continue
+        parsed_rows.append((texts, cells, row_el))
+    if headers is None:
+        raise PriceColumnError(
+            "Không tìm thấy hàng header chứa 'Commodity' trong bảng giá — "
+            "từ chối đoán cấu trúc bảng."
+        )
+    if not parsed_rows:
         return []
 
     page_text = soup.get_text(" ")
     assessment = parse_assessment_date(page_text)
 
-    # Weekend/holiday URL → SunSirs trả chart trống (header ngày rỗng).
-    if not any(r for r in data_rows if any(r)):
-        return []
+    # (Trang cuối tuần/ngày lễ không có dòng dữ liệu: parsed_rows rỗng đã
+    # return [] ở trên, trước khi nhận diện cột giá.)
 
     prev_idx, cur_idx, prev_date, cur_date = _identify_price_columns(headers, assessment, d)
     if cur_idx is None:
@@ -279,55 +291,41 @@ def parse_prices(html: str, d: date) -> list[dict]:
                        if "change" in h.lower()), None)
 
     records = []
-    for row in data_rows:
-        if not any(row):
-            continue
+    for row, cells, row_el in parsed_rows:
         row = row[:len(headers)] + [""] * max(0, len(headers) - len(row))
 
-        # Stable identity: prodetail-<id> link inside the commodity cell.
-        # (parse lại hàng HTML tương ứng để lấy href — text thuần đã bị loại bỏ ở bản cũ)
+        # Stable identity: prodetail-<id> link inside THIS row — prefer the
+        # commodity cell, fall back to any prodetail link in the row. The
+        # link and the prices come from the same <tr>, so they cannot drift.
+        sid, url = "", ""
+        anchors = []
+        if name_idx < len(cells):
+            anchors = cells[name_idx].find_all("a", href=True)
+        anchors += row_el.find_all("a", href=True)
+        for a in anchors:
+            m = _PRODETAIL_RE.search(a["href"])
+            if m:
+                sid = m.group(1)
+                url = a["href"]
+                break
+        commodity = row[name_idx] if name_idx < len(row) else ""
+        pid, res = resolve_identity(commodity, sid)
         records.append({
             "date": record_date.isoformat(),
             "requested_date": d.isoformat(),
             "previous_date": prev_date.isoformat() if prev_date else "",
             "source_date": effective_assessment.isoformat() if effective_assessment else "",
             "date_resolution": date_resolution,
-            "Commodity": row[name_idx] if name_idx < len(row) else "",
+            "Commodity": commodity,
             "Sectors": row[sector_idx] if sector_idx is not None and sector_idx < len(row) else "",
             "Previous day price": row[prev_idx] if prev_idx is not None and prev_idx < len(row) else "",
             "Current day price": row[cur_idx] if cur_idx < len(row) else "",
             "Change": row[change_idx] if change_idx is not None and change_idx < len(row) else "",
-            "_row_texts": row,
-        })
-
-    # Gắn product ID theo từng dòng dữ liệu (khớp theo thứ tự xuất hiện).
-    data_row_elements = []
-    seen_header = False
-    for row_el in rows:
-        cells = row_el.find_all(["th", "td"])
-        if not cells:
-            continue
-        if not seen_header and row_el.find("th"):
-            seen_header = True
-            continue
-        data_row_elements.append(row_el)
-    link_rows = [r for r in data_row_elements if any(c.get_text(strip=True) for c in r.find_all(["th", "td"]))]
-    for rec, row_el in zip(records, link_rows):
-        sid, url = "", ""
-        for a in row_el.find_all("a", href=True):
-            m = _PRODETAIL_RE.search(a["href"])
-            if m:
-                sid = m.group(1)
-                url = a["href"]
-                break
-        pid, res = resolve_identity(rec["Commodity"], sid)
-        rec.update({
             "sunsirs_product_id": sid,
             "product_url": url,
             "product_id": pid or "",
             "identity_resolution": res if sid or pid else "",
         })
-        rec.pop("_row_texts", None)
 
     return records
 

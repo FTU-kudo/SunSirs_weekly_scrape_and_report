@@ -19,6 +19,12 @@ Identity resolution priority (best first):
 Never use substring/fuzzy matching to assign identity: "Phosphoric acid" is a
 substring of "Wet Process Phosphoric Acid" and vice versa in spirit, which is
 how the legacy pipeline merged the two products.
+
+Exception to rule 1: if a registered ID arrives paired with a display name
+that belongs to a different product (and is not the shared ambiguous
+"phosphoric acid"), the pairing itself is suspect (parser row drift — see
+the 2026-12-29 incident in docs/DATA_QUALITY_AUDIT.md) and the row is
+demoted to UNRESOLVED rather than trusted.
 """
 
 from __future__ import annotations
@@ -31,6 +37,8 @@ RES_LEGACY_EXACT_NAME = "legacy_exact_name"        # legacy row, exact unambiguo
 RES_AMBIGUOUS_LEGACY = "ambiguous_legacy_name"     # legacy phosphoric-acid row (ID lost)
 RES_NOT_REGISTERED = "not_registered"              # commodity outside the report registry
 RES_UNRESOLVED = "unresolved"
+RES_ID_NAME_MISMATCH = "id_name_mismatch"          # registered ID paired with a foreign display
+#                                                  # name (row-misalignment symptom) → UNRESOLVED
 
 UNRESOLVED_PRODUCT_ID = "UNRESOLVED"
 
@@ -94,7 +102,18 @@ def resolve_identity(
     """
     sid = str(sunsirs_product_id or "").strip()
     if sid and sid in BY_SUNSIRS_ID:
-        return BY_SUNSIRS_ID[sid].internal_id, RES_VERIFIED_ID
+        product = BY_SUNSIRS_ID[sid]
+        name = _norm(display_name)
+        # Guard against row misalignment (2026-12-29 incident): a registered
+        # ID paired with a display name that belongs to a *different* product
+        # (e.g. "Cryolite" + 1367) means the ID drifted onto a neighbour row —
+        # trust neither side and mark UNRESOLVED. The shared ambiguous name
+        # "phosphoric acid" is consistent with both phosphoric twins, so it
+        # never trips this guard.
+        if (name and name not in product.source_names
+                and name not in AMBIGUOUS_DISPLAY_NAMES):
+            return UNRESOLVED_PRODUCT_ID, RES_ID_NAME_MISMATCH
+        return product.internal_id, RES_VERIFIED_ID
 
     name = _norm(display_name)
 
