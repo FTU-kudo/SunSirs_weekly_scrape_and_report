@@ -1,0 +1,58 @@
+name: 📈 Dashboard Data & Vercel Deploy
+
+# Rebuild dashboard/data.json from the parquet and deploy dashboard/ to Vercel.
+# Runs Sundays 13:30 UTC (20:30 VN) — 30 min after the 13:00 scrape — and on
+# manual dispatch. The Vercel deploy step needs these repo secrets (Settings →
+# Secrets and variables → Actions), targeting the existing Vercel project:
+#   VERCEL_TOKEN, VERCEL_ORG_ID, VERCEL_PROJECT_ID
+# Without them the data rebuild still runs/commits, and deployment is skipped
+# with a notice (connecting this repo to Vercel's Git integration, Root
+# Directory = dashboard/, is an alternative that needs no CLI deploy step).
+on:
+  schedule:
+    - cron: "30 13 * * 0"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-data:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+      - name: Build dashboard data.json from parquet
+        run: python scripts/build_dashboard_data.py
+      - name: Commit updated dashboard data
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add dashboard/data.json
+          git diff --staged --quiet || git commit -m "🤖 Dashboard data update $(TZ=Asia/Ho_Chi_Minh date +%Y-%m-%d)"
+          git push
+
+  deploy-vercel:
+    needs: build-data
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy dashboard/ to Vercel (production)
+        env:
+          VERCEL_TOKEN: ${{ secrets.VERCEL_TOKEN }}
+          VERCEL_ORG_ID: ${{ secrets.VERCEL_ORG_ID }}
+          VERCEL_PROJECT_ID: ${{ secrets.VERCEL_PROJECT_ID }}
+        run: |
+          if [ -z "$VERCEL_TOKEN" ] || [ -z "$VERCEL_ORG_ID" ] || [ -z "$VERCEL_PROJECT_ID" ]; then
+            echo "::notice::VERCEL_TOKEN/VERCEL_ORG_ID/VERCEL_PROJECT_ID not set — skipping CLI deploy. Add the secrets (or connect the repo in Vercel, Root Directory=dashboard) to publish. dashboard/data.json was still rebuilt and committed."
+            exit 0
+          fi
+          npm install -g vercel@latest
+          vercel pull --yes --environment=production --token "$VERCEL_TOKEN"
+          vercel build --prod --token "$VERCEL_TOKEN"
+          vercel deploy --prebuilt --prod --token "$VERCEL_TOKEN"
